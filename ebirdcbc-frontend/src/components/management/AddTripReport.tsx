@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { getCurrentProject } from '../navigation/ProjectSelector'
-import { postServerRequest } from '@/networking/server_requests'
+import { postServerRequest, withQuery } from '@/networking/server_requests'
 import { useRouter } from 'next/navigation'
 
 export function AddTripReport() {
-  const [tripReportNumber, setTripReportNumber] = useState<string>('')
-  const [success, setSuccess] = useState<string | null>(null)
+  const [tripReport, setTripReport] = useState<string>('')
+  const [status, setStatus] = useState<string | null>(null)
 
   const router = useRouter()
 
@@ -25,22 +25,20 @@ export function AddTripReport() {
 
       <input
         type='text'
-        placeholder='Trip Report #'
+        placeholder='Trip report number or link'
         className='input w-full'
-        value={tripReportNumber}
-        onChange={(e) => setTripReportNumber(e.target.value)}
+        value={tripReport}
+        onChange={(e) => setTripReport(e.target.value)}
       />
       <button
         className='btn btn-primary'
-        disabled={tripReportNumber === ''}
-        onClick={() =>
-          addTripReport(tripReportNumber).then((succ) => setSuccess(succ))
-        }
+        disabled={tripReport.trim() === ''}
+        onClick={() => addTripReport(tripReport).then(setStatus)}
       >
         Add Trip Report
       </button>
-      {success !== null && (
-        <p className='text-sm text-center text-secondary'>{success}</p>
+      {status !== null && (
+        <p className='text-sm text-center text-secondary'>{status}</p>
       )}
       <button
         onClick={() => router.push('/manage-project/checklists')}
@@ -52,21 +50,33 @@ export function AddTripReport() {
   )
 }
 
-async function addTripReport(tripReportNumber: string) {
+/** Accepts "123456" or a link like "https://ebird.org/tripreport/123456". */
+export function parseTripReportId(input: string): string | null {
+  const trimmed = input.trim()
+  if (/^\d+$/.test(trimmed)) {
+    return trimmed
+  }
+  return trimmed.match(/tripreport\/(\d+)/)?.[1] ?? null
+}
+
+async function addTripReport(input: string) {
   const projectId = getCurrentProject()?.id
   if (!projectId) {
     return 'No project selected'
   }
 
-  if (isNaN(parseInt(tripReportNumber))) {
+  const tripReportId = parseTripReportId(input)
+  if (!tripReportId) {
     return 'Invalid trip report number'
   }
 
   const response = await postServerRequest(
-    `add_trip_report?project_id=${projectId}&trip_report_id=${tripReportNumber}`,
-    {}
+    withQuery('add_trip_report', {
+      project_id: projectId,
+      trip_report_id: tripReportId,
+    })
   )
-  if (response.status !== 200) {
+  if (!response.ok) {
     return 'Failed to add trip report'
   }
   return 'Adding trip report...may take a few minutes...'

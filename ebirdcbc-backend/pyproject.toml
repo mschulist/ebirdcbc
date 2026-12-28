@@ -3,17 +3,35 @@ name = "ebirdcbc-v2"
 version = "0.1.0"
 description = "Backend for eBird CBC App"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
-    "bcrypt>=4.2.1",
-    "cryptography>=44.0.0",
-    "fastapi[standard]>=0.115.6",
-    "playwright>=1.49.1",
-    "polars>=1.17.1",
-    "psycopg2-binary>=2.9.10",
-    "pydantic>=2.10.4",
-    "pyjwt>=2.10.1",
-    "requests>=2.32.3",
-    "sqlmodel>=0.0.22",
-    "supabase>=2.10.0",
+    "bcrypt>=5.1.0",
+    "cryptography>=51.0.1",
+    "fastapi[standard]>=0.169.0",
+    "httpx>=0.29.0",
+    "playwright>=1.66.1",
+    "polars>=2.2.0",
+    "psycopg[binary]>=3.3.11",
+    "pydantic>=2.14.4",
+    "pyjwt>=2.15.1",
+    "sqlmodel>=0.0.53",
 ]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0", "ruff>=0.17.8", "pyrefly>=1.5.3"]
+
+# This directory is the import root: run everything from here, e.g.
+# `uv run fastapi dev main.py`, and import as `from lib.x import y`.
+[tool.pyrefly]
+search-path = ["."]
+project-excludes = [".venv/**"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff.lint]
+extend-select = ["I", "UP", "B"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]

@@ -2,44 +2,69 @@
 
 import { User } from '@/models/auth'
 import { createContext, useContext, useEffect, useState } from 'react'
-import { getCurrentUser } from '@/networking/server_requests'
-import { useRouter } from 'next/navigation'
-import { getCurrentProject } from '../navigation/ProjectSelector'
+import { getCurrentUser, TOKEN_KEY } from '@/networking/server_requests'
+import { usePathname, useRouter } from 'next/navigation'
+import { useCurrentProject } from '../navigation/ProjectSelector'
 
 const AuthContext = createContext<User | null>(null)
 
-export const TOKEN_NAME = 'token'
+const LOGIN_PAGE = '/login'
+// Pages a logged-in user can visit before choosing a project
+const NO_PROJECT_PAGES = ['/choose-project', '/create-project']
 
+/**
+ * Checks the login on every navigation and redirects to /login or
+ * /choose-project as needed. Pages render only once their requirements are
+ * met, so they never fetch with a missing or expired login.
+ */
 export function Auth(props: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
+  const project = useCurrentProject()
 
   const router = useRouter()
+  const pathname = usePathname()
 
   useEffect(() => {
-    async function fetchData() {
-      const userToken = localStorage.getItem(TOKEN_NAME)
-      if (!userToken) {
-        router.push('/login')
+    async function checkLogin() {
+      if (!localStorage.getItem(TOKEN_KEY)) {
+        if (pathname !== LOGIN_PAGE) router.push(LOGIN_PAGE)
         return
       }
       const response = await getCurrentUser()
-      if (response.status === 401) {
-        router.push('/login')
+      if (!response.ok) {
+        // Expired or invalid login
+        localStorage.removeItem(TOKEN_KEY)
+        setUser(null)
+        if (pathname !== LOGIN_PAGE) router.push(LOGIN_PAGE)
         return
       }
-      const project = getCurrentProject()
-      if (!project) {
-        router.push('/choose-project')
-        return
-      }
-      const user = await response.json()
-      setUser(user)
+      setUser(await response.json())
     }
-    fetchData()
-  }, [router])
+    checkLogin()
+  }, [router, pathname])
+
+  const needsProject = !NO_PROJECT_PAGES.includes(pathname)
+
+  useEffect(() => {
+    if (user && !project && needsProject) {
+      router.push('/choose-project')
+    }
+  }, [user, project, needsProject, router])
+
+  const canRender =
+    pathname === LOGIN_PAGE ||
+    (user !== null && (project !== null || !needsProject))
 
   return (
-    <AuthContext.Provider value={user}>{props.children}</AuthContext.Provider>
+    <AuthContext.Provider value={user}>
+      {canRender ? (
+        props.children
+      ) : (
+        <div className='flex h-full justify-center items-center'>
+          <span className='loading loading-dots loading-lg'></span>
+        </div>
+      )}
+    </AuthContext.Provider>
   )
 }
 

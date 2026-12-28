@@ -1,155 +1,232 @@
-from typing import List, Optional, Sequence
-from .models import Checklist, Species, User, Project
-from fastapi import HTTPException
-from .ebird_auth import encrypt_password
-from sqlmodel import create_engine, Session, select, col
-from sqlalchemy.orm.attributes import flag_modified
+from collections.abc import Sequence
+
+from sqlmodel import Session, col, create_engine, func, select
+
+from .config import DATABASE_URL
+from .models import DO_NOT_COUNT_GROUP, Checklist, Project, Species, User
 
 
 class CBCDB:
+    """
+    Data access layer. Methods return None/False for missing rows and leave
+    HTTP status codes to the route handlers.
+    """
+
     def __init__(self, postgres_url: str):
-        self.engine = create_engine(postgres_url)
+        # pool_pre_ping replaces connections the Supabase pooler dropped while idle
+        self.engine = create_engine(postgres_url, pool_pre_ping=True)
 
-    def get_user(self, username: str) -> User:
-        """
-        Get a user from the db by their username
-        """
-        with Session(self.engine) as session:
-            user = session.exec(select(User).where(User.username == username)).first()
-            if not user:
-                raise HTTPException(
-                    status_code=500, detail=f"user not found with username: {username}"
-                )
-            return user
+    # Users
 
-    def add_user(self, user: User):
-        """
-        Add a user to the database
-        """
+    def get_user(self, username: str) -> User | None:
         with Session(self.engine) as session:
-            user.id = None
+            return session.exec(select(User).where(User.username == username)).first()
+
+    def add_user(self, user: User) -> None:
+        with Session(self.engine) as session:
             session.add(user)
             session.commit()
 
-    def get_project(self, project_id: int, include_ebird_password=False) -> Project:
+    def add_user_to_project(self, user_id: int, project_id: int) -> bool:
+        """Give a user access to a project. Returns False if the user doesn't exist."""
         with Session(self.engine) as session:
-            project = session.exec(
-                select(Project).where(Project.id == project_id)
-            ).first()
-            if not project:
-                raise HTTPException(
-                    status_code=500, detail=f"Project with id {project_id} not found"
-                )
-            if not include_ebird_password:
-                project.ebird_encrypted_password = None
-            return project
+            user = session.get(User, user_id)
+            if user is None:
+                return False
+            if project_id not in user.allowed_project_ids:
+                # Assign a new list so SQLAlchemy notices the JSON column changed
+                user.allowed_project_ids = [*user.allowed_project_ids, project_id]
+                session.commit()
+            return True
 
-    def update_project(self, project: Project):
-        """
-        Updates a project
+    # Projects
 
-        If ebird password is passed, then we update the password
-
-        Otherwise we leave the password alone
-        """
+    def get_project(self, project_id: int) -> Project | None:
         with Session(self.engine) as session:
-            if project.ebird_encrypted_password is not None:
-                project.ebird_encrypted_password = encrypt_password(
-                    project.ebird_encrypted_password
-                )
+            return session.get(Project, project_id)
+
+    def get_projects(self, project_ids: list[int]) -> Sequence[Project]:
+        if not project_ids:
+            return []
+        with Session(self.engine) as session:
+            statement = select(Project).where(col(Project.id).in_(project_ids))
+            return session.exec(statement).all()
+
+    def create_project_for_user(self, project: Project, user_id: int) -> Project:
+        """Create a project and give `user_id` access to it in one transaction."""
+        with Session(self.engine) as session:
+            user = session.get(User, user_id)
+            if user is None:
+                raise ValueError(f"user {user_id} does not exist")
             session.add(project)
+            session.flush()
+            assert project.id is not None
+            user.allowed_project_ids = [*user.allowed_project_ids, project.id]
             session.commit()
             session.refresh(project)
+            return project
 
-    def add_checklist(self, checklist: Checklist) -> Optional[int]:
-        """
-        Adds a checklist to the database.
-
-        Return:
-            id of the added checklist
-        """
+    def update_project(
+        self,
+        project_id: int,
+        name: str,
+        ebird_username: str,
+        ebird_encrypted_password: str | None,
+    ) -> Project | None:
+        """Update a project. A None password leaves the stored one unchanged."""
         with Session(self.engine) as session:
-            checklist.id = None
-            session.add(checklist)
+            project = session.get(Project, project_id)
+            if project is None:
+                return None
+            project.name = name
+            project.ebird_username = ebird_username
+            if ebird_encrypted_password is not None:
+                project.ebird_encrypted_password = ebird_encrypted_password
             session.commit()
-            session.refresh(checklist)
-            return checklist.id
+            session.refresh(project)
+            return project
 
-    def get_preexisting_checklists(self, project_id: int) -> Sequence[str]:
-        """
-        Returns the checklists under a given project
-        """
+    # Checklists and species
+
+    def get_checklist_ids(self, project_id: int) -> set[str]:
+        """eBird checklist ids (S12345678) already imported into a project."""
         with Session(self.engine) as session:
             statement = select(Checklist.checklist_id).where(
                 Checklist.project_id == project_id
             )
-            result = session.exec(statement).all()
-            return result
+            return set(session.exec(statement).all())
 
-    def add_species(self, species_list: List[Species]):
+    def add_checklist_with_species(
+        self, checklist: Checklist, species: list[Species]
+    ) -> None:
         """
-        Adds many species to the database
+        Insert a checklist and its observations in one transaction, so a failure
+        can't leave a checklist without species. Each species' checklist_id is
+        overwritten with the new checklist's id; ids stay readable afterwards.
         """
-        with Session(self.engine) as session:
-            for sp in species_list:
-                sp.id = None
+        with Session(self.engine, expire_on_commit=False) as session:
+            session.add(checklist)
+            session.flush()
+            assert checklist.id is not None
+            for sp in species:
+                sp.checklist_id = checklist.id
                 session.add(sp)
             session.commit()
 
     def get_checklists_by_project_id(self, project_id: int) -> Sequence[Checklist]:
-        """
-        Gets all of the checklists by project id
-        """
         with Session(self.engine) as session:
             statement = select(Checklist).where(Checklist.project_id == project_id)
-            checks = session.exec(statement).all()
-            return checks
+            return session.exec(statement).all()
 
-    def get_species_by_checklist_ids(
-        self, checklist_ids: List[int]
-    ) -> Sequence[Species]:
-        """
-        Gets all of the species by project id
-        """
+    def get_species_for_project(self, project_id: int) -> Sequence[Species]:
         with Session(self.engine) as session:
-            statement = select(Species).where(
-                col(Species.checklist_id).in_(checklist_ids)
+            statement = (
+                select(Species)
+                .join(Checklist, col(Species.checklist_id) == col(Checklist.id))
+                .where(Checklist.project_id == project_id)
+                # Oldest first, so a split observation's parts keep their order
+                .order_by(col(Species.id))
             )
-            species_data = session.exec(statement).all()
-            return species_data
+            return session.exec(statement).all()
 
-    def update_species_group(self, species_id: int, new_group: int):
+    @staticmethod
+    def _project_species(
+        session: Session, project_id: int, species_id: int
+    ) -> Species | None:
+        """An observation, or None if it doesn't exist or is in another project."""
+        statement = (
+            select(Species)
+            .join(Checklist, col(Species.checklist_id) == col(Checklist.id))
+            .where(Species.id == species_id, Checklist.project_id == project_id)
+        )
+        return session.exec(statement).first()
+
+    def next_group_number(self, project_id: int) -> int:
+        """A group number that no observation in the project uses yet."""
+        with Session(self.engine) as session:
+            statement = (
+                select(func.max(Species.group_number))
+                .join(Checklist, col(Species.checklist_id) == col(Checklist.id))
+                .where(Checklist.project_id == project_id)
+            )
+            highest = session.exec(statement).one()
+            return 0 if highest is None else max(highest, DO_NOT_COUNT_GROUP) + 1
+
+    def update_species_group(
+        self, project_id: int, species_id: int, new_group: int
+    ) -> bool:
         """
-        Update the group given the species id
+        Set an observation's group. Returns False if the observation doesn't
+        exist or belongs to a different project.
         """
         with Session(self.engine) as session:
-            spec = session.exec(select(Species).where(Species.id == species_id)).first()
-            if not spec:
-                raise HTTPException(status_code=500, detail="Species not found")
-            spec.group_number = new_group
-            session.commit()
-            session.refresh(spec)
-
-    def add_project(self, project: Project):
-        """
-        Add a project to the database
-        """
-        with Session(self.engine) as session:
-            session.add(project)
-            session.commit()
-            return project.id
-
-    def update_allowed_projects(self, user_id: int, project_id: int):
-        """
-        Updates the allowed projects for a user
-        """
-        with Session(self.engine) as session:
-            user = session.exec(select(User).where(User.id == user_id)).first()
-            if not user:
+            species = self._project_species(session, project_id, species_id)
+            if species is None:
                 return False
-            user.allowed_project_ids.append(project_id)
-            flag_modified(user, "allowed_project_ids")
-            session.add(user)
+            species.group_number = new_group
             session.commit()
-            session.refresh(user)
             return True
+
+    def split_species(
+        self, project_id: int, species_id: int, count: int
+    ) -> Species | None:
+        """
+        Move `count` birds from an observation into a new part, in a group of
+        its own. The checklist's total for the species doesn't change.
+
+        Returns the new part, or None if the observation isn't in the project.
+        Raises ValueError unless 1 <= count < the observation's count.
+        """
+        new_group = self.next_group_number(project_id)
+        with Session(self.engine, expire_on_commit=False) as session:
+            species = self._project_species(session, project_id, species_id)
+            if species is None:
+                return None
+            if not 1 <= count < species.count:
+                raise ValueError(
+                    f"Can split off between 1 and {species.count - 1} birds"
+                )
+            species.count -= count
+            part = Species(
+                checklist_id=species.checklist_id,
+                species_code=species.species_code,
+                comments=None,
+                count=count,
+                group_number=new_group,
+            )
+            session.add(part)
+            session.commit()
+            return part
+
+    def merge_species(self, project_id: int, species_id: int) -> Species | None:
+        """
+        Fold a part back into the oldest other part of the same species on the
+        same checklist.
+
+        Returns the part it was merged into, or None if the observation isn't
+        in the project. Raises ValueError if it has no other part.
+        """
+        with Session(self.engine, expire_on_commit=False) as session:
+            part = self._project_species(session, project_id, species_id)
+            if part is None:
+                return None
+            target = session.exec(
+                select(Species)
+                .where(
+                    Species.checklist_id == part.checklist_id,
+                    Species.species_code == part.species_code,
+                    Species.id != part.id,
+                )
+                .order_by(col(Species.id))
+            ).first()
+            if target is None:
+                raise ValueError("This observation has not been split")
+            target.count += part.count
+            if part.comments and not target.comments:
+                target.comments = part.comments
+            session.delete(part)
+            session.commit()
+            return target
+
+
+db = CBCDB(DATABASE_URL)

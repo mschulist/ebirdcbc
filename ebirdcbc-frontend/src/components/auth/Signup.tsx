@@ -1,7 +1,10 @@
 'use client'
 
-import { CreateUserRequest } from '@/models/auth'
-import { postServerRequest } from '@/networking/server_requests'
+import {
+  errorDetail,
+  postServerRequest,
+  TOKEN_KEY,
+} from '@/networking/server_requests'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 
@@ -13,19 +16,23 @@ export function Signup() {
 
   const router = useRouter()
 
-  async function handleSubmit() {
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
     setError('')
 
     try {
-      const res = await addUser({ name, username, password })
+      const res = await postServerRequest('add_user', {
+        name,
+        username,
+        password,
+      })
 
       if (res.ok) {
         const data = await res.json()
-        localStorage.setItem('token', data.access_token)
+        localStorage.setItem(TOKEN_KEY, data.access_token)
         router.push('/')
-        window.location.reload()
       } else {
-        setError('Signup failed')
+        setError((await errorDetail(res)) || 'Signup failed')
       }
     } catch (err) {
       setError('An error occurred during signup')
@@ -34,47 +41,48 @@ export function Signup() {
   }
 
   return (
-    <div className='flex flex-col items-center justify-center gap-3'>
+    <form
+      onSubmit={handleSubmit}
+      className='flex flex-col items-center justify-center gap-3'
+    >
       <input
-        type='name'
+        type='text'
         name='name'
+        autoComplete='name'
         value={name}
-        placeholder='name'
-        className='input input-bordered w-full max-w-xs text-white'
+        placeholder='Name'
+        className='input w-full max-w-xs'
         onChange={(e) => setName(e.target.value)}
         required
       />
       <input
-        type='username'
+        type='text'
         name='username'
+        autoComplete='username'
         value={username}
-        placeholder='username'
-        className='input input-bordered w-full max-w-xs text-white'
+        placeholder='Username'
+        className='input w-full max-w-xs'
         onChange={(e) => setUsername(e.target.value)}
         required
       />
       <input
         type='password'
         name='password'
+        autoComplete='new-password'
         value={password}
         placeholder='Password'
-        className='input input-bordered w-full max-w-xs text-white'
+        className='input w-full max-w-xs'
         onChange={(e) => setPassword(e.target.value)}
         required
       />
       <button
         type='submit'
         className='btn btn-primary'
-        onClick={handleSubmit}
         disabled={username === '' || password === '' || name === ''}
       >
         Signup
       </button>
       {error && <p className='text-red-500'>{error}</p>}
-    </div>
+    </form>
   )
-}
-
-function addUser(user: CreateUserRequest): Promise<Response> {
-  return postServerRequest('add_user', user)
 }

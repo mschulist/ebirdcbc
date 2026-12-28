@@ -1,20 +1,29 @@
-import { Species } from '@/models/ebird'
+import { Observation } from './parts'
 
 type SingleSpeciesProps = {
-  species: Species
+  observation: Observation
 }
 
 export function SingleSpecies(props: SingleSpeciesProps) {
+  const o = props.observation
   return (
     <div className='relative text-foreground w-full rounded-xl p-2 shadow-lg flex flex-col items-center'>
-      <div className='flex flex-row justify-between w-full p-2'>
-        <span className='text-xl font-bold'>{props.species.species_name}</span>
-        <span className='text-lg'>{props.species.count}</span>
+      <div className='flex flex-row justify-between items-baseline w-full p-2'>
+        <span className='text-xl font-bold'>{o.speciesName}</span>
+        <span className='text-lg'>
+          {o.count}
+          {o.parts.length > 1 && (
+            <span className='text-sm opacity-70'>
+              {' '}
+              (split {o.parts.map((p) => p.count).join(' + ')})
+            </span>
+          )}
+        </span>
       </div>
-      {props.species.comments && (
+      {o.comments && (
         <div className='p-2 w-full'>
           <span className='text-green-400'>Comments: </span>
-          <span>{props.species.comments}</span>
+          <span>{o.comments}</span>
         </div>
       )}
     </div>

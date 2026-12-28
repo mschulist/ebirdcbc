@@ -1,269 +1,277 @@
-from datetime import timedelta, datetime
+import logging
+import re
+from datetime import datetime
 from typing import Annotated
+
+import polars as pl
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, status
-from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-import io
-from .lib.models import (
-    CreateProjectRequest,
-    CreateUserRequest,
-    Project,
-    Token,
-    User,
-    UserResponse,
-)
-from .lib.auth import (
+from fastapi.responses import Response
+from fastapi.security import OAuth2PasswordRequestForm
+
+from lib.auth import (
     authenticate_user,
     create_access_token,
     get_current_user,
     hash_password,
 )
-from .lib.db import CBCDB
-from .lib.trip_report import get_trip_report_checklists
-from .lib.get_checklist import add_checklists_information
-from .lib.summary import create_species_summary, create_effort_summary
-from .lib.taxon import add_order_and_species
-from .lib.ebird_auth import encrypt_password
-import os
+from lib.config import CORS_ORIGINS
+from lib.db import db
+from lib.ebird_auth import encrypt_password
+from lib.get_checklist import add_checklists_information
+from lib.models import (
+    DO_NOT_COUNT_GROUP,
+    Checklist,
+    CreateProjectRequest,
+    CreateUserRequest,
+    Project,
+    ProjectResponse,
+    Token,
+    UpdateProjectRequest,
+    User,
+    UserResponse,
+)
+from lib.summary import create_effort_summary, create_species_summary
+from lib.taxon import add_order_and_species
+from lib.trip_report import get_trip_report_checklists
 
-
-url = os.getenv("SUPABASE_URL") or "test"
-
-ACCESS_TOKEN_EXPIRE_MINUTES = 180
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if CORS_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ORIGINS,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
-db = CBCDB(url)
+CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def authorize_project_access(
-    project_id: int,
-    current_user: Annotated[User, Depends(get_current_user)],
-) -> int:
+def authorize_project_access(project_id: int, current_user: CurrentUser) -> int:
     """
-    Given a project_id, current_user, and db, check if the user has access to the project.
+    Dependency that checks the current user may access `project_id`.
 
     Returns the project id.
     """
-    project = db.get_project(project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="project not found")
-    if project.id is None:
-        raise HTTPException(status_code=400)
-
+    # Membership is checked first so non-members can't probe which ids exist
     if project_id not in current_user.allowed_project_ids:
-        raise HTTPException(status_code=403, detail="Forbidden")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    if db.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project_id
 
-    return project.id
+
+AuthorizedProjectId = Annotated[int, Depends(authorize_project_access)]
+
+
+def to_response(project: Project) -> ProjectResponse:
+    return ProjectResponse.model_validate(project, from_attributes=True)
 
 
 @app.post("/token")
-async def login_for_access_token(
+def login_for_access_token(
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
 ) -> Token:
     user = authenticate_user(db, form_data.username, form_data.password)
-    if not user:
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.username}, expires_delta=access_token_expires
-    )
-    return Token(access_token=access_token, token_type="Bearer")
+    return Token(access_token=create_access_token(user.username), token_type="Bearer")
 
 
 @app.get("/users/me")
-async def read_users_me(
-    current_user: Annotated[User, Depends(get_current_user)],
-) -> UserResponse:
+def read_users_me(current_user: CurrentUser) -> UserResponse:
     return UserResponse(name=current_user.name, username=current_user.username)
 
 
 @app.post("/add_user")
-async def add_user(user_details: CreateUserRequest):
-    hashed_password = hash_password(user_details.password)
-    user = User(
-        name=user_details.name,
-        username=user_details.username,
-        hashed_password=hashed_password,
-        allowed_project_ids=[],
-    )
-    db.add_user(user)
+def add_user(user_details: CreateUserRequest) -> Token:
+    if db.get_user(user_details.username) is not None:
+        raise HTTPException(status_code=409, detail="Username is already taken")
 
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user_details.username}, expires_delta=access_token_expires
+    db.add_user(
+        User(
+            name=user_details.name,
+            username=user_details.username,
+            hashed_password=hash_password(user_details.password),
+            allowed_project_ids=[],
+        )
     )
-    return Token(access_token=access_token, token_type="Bearer")
+    return Token(
+        access_token=create_access_token(user_details.username), token_type="Bearer"
+    )
 
 
 @app.post("/my_projects")
-async def my_projects(current_user: Annotated[User, Depends(get_current_user)]):
-    if current_user.id is None:
-        raise HTTPException(status_code=400, detail="user has no id")
-
-    projects_ids = current_user.allowed_project_ids
-    projects = [db.get_project(i) for i in projects_ids]
-    return projects
+def my_projects(current_user: CurrentUser) -> list[ProjectResponse]:
+    return [to_response(p) for p in db.get_projects(current_user.allowed_project_ids)]
 
 
 @app.post("/add_project")
-async def add_project(
-    current_user: Annotated[User, Depends(get_current_user)],
-    new_project: CreateProjectRequest,
-):
-    encrypted_password = encrypt_password(new_project.ebird_password)
+def add_project(
+    current_user: CurrentUser, new_project: CreateProjectRequest
+) -> ProjectResponse:
+    if current_user.id is None:
+        raise HTTPException(status_code=500, detail="User has no id")
+
     project = Project(
         name=new_project.name,
         ebird_username=new_project.ebird_username,
-        ebird_encrypted_password=encrypted_password,
+        ebird_encrypted_password=encrypt_password(new_project.ebird_password),
     )
-    project_id = db.add_project(project)
-    if current_user.id is None:
-        return HTTPException(status_code=500, detail="User ID cannot be none!")
-    if project_id is None:
-        return HTTPException(status_code=500, detail="Project ID cannot be none!")
-
-    if db.update_allowed_projects(current_user.id, project_id):
-        return {"message": "added project"}
-
-    return HTTPException(status_code=500, detail="Failed to add project")
+    return to_response(db.create_project_for_user(project, current_user.id))
 
 
 @app.post("/update_project")
-async def update_project(
-    project_id: Annotated[int, Depends(authorize_project_access)],
-    project: Project,
-):
-    db.update_project(project)
-
-    return {"message": "successfully updated project"}
+def update_project(
+    project_id: AuthorizedProjectId, update: UpdateProjectRequest
+) -> ProjectResponse:
+    encrypted_password = (
+        encrypt_password(update.ebird_password) if update.ebird_password else None
+    )
+    project = db.update_project(
+        project_id, update.name, update.ebird_username, encrypted_password
+    )
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return to_response(project)
 
 
 @app.post("/add_user_to_project")
-async def add_user_to_project(
-    project_id: Annotated[int, Depends(authorize_project_access)],
-    username_to_add: str,
-):
+def add_user_to_project(project_id: AuthorizedProjectId, username_to_add: str):
     user_to_add = db.get_user(username_to_add)
-    if user_to_add.id is None:
-        raise HTTPException(status_code=500, detail="User ID is None!")
+    if user_to_add is None or user_to_add.id is None:
+        raise HTTPException(
+            status_code=404, detail=f"No user with username {username_to_add}"
+        )
 
-    db.update_allowed_projects(user_to_add.id, project_id)
-
+    db.add_user_to_project(user_to_add.id, project_id)
     return {"message": f"added user {username_to_add} to {project_id}"}
 
 
+async def import_trip_report(project_id: int, trip_report_id: int) -> None:
+    try:
+        checklist_ids = await get_trip_report_checklists(trip_report_id)
+        project = db.get_project(project_id)
+        if project is None:
+            return
+        added = await add_checklists_information(checklist_ids, project, db)
+        logger.info(
+            "Added %d checklists from trip report %d to project %d",
+            added,
+            trip_report_id,
+            project_id,
+        )
+    except Exception:
+        logger.exception(
+            "Failed to import trip report %d into project %d",
+            trip_report_id,
+            project_id,
+        )
+
+
 @app.post("/add_trip_report")
-async def add_trip_report(
-    project_id: Annotated[int, Depends(authorize_project_access)],
+def add_trip_report(
+    project_id: AuthorizedProjectId,
     trip_report_id: int,
     background_tasks: BackgroundTasks,
 ):
-    async def add_checks():
-        checklists = await get_trip_report_checklists(trip_report_id)
-        project = db.get_project(project_id, True)
-        await add_checklists_information(checklists, project, db)
-        print("finished adding checklists")
-
-    background_tasks.add_task(add_checks)
-
+    background_tasks.add_task(import_trip_report, project_id, trip_report_id)
     return {"message": "started to add checklists"}
 
 
 @app.get("/get_checklists_and_species")
-async def get_checklists_and_species(
-    project_id: Annotated[int, Depends(authorize_project_access)],
-):
+def get_checklists_and_species(project_id: AuthorizedProjectId):
     checklists = db.get_checklists_by_project_id(project_id)
-    if len(checklists) == 0:
-        return {"checklists": [], "species": []}
-    checklist_ids = [
-        checklist.id for checklist in checklists if checklist.id is not None
-    ]
-    species = db.get_species_by_checklist_ids(checklist_ids)
-
-    species_with_tax_info = add_order_and_species(species)
-
-    return {"checklists": checklists, "species": species_with_tax_info}
+    species = db.get_species_for_project(project_id)
+    return {"checklists": checklists, "species": add_order_and_species(species)}
 
 
 @app.post("/update_species_group")
-async def update_species_group(
-    project_id: Annotated[int, Depends(authorize_project_access)],
-    species_id: int,
-    new_group: int,
+def update_species_group(
+    project_id: AuthorizedProjectId, species_id: int, new_group: int
 ):
-    db.update_species_group(species_id, new_group)
+    if new_group < DO_NOT_COUNT_GROUP:
+        raise HTTPException(status_code=422, detail="Invalid group number")
+    if not db.update_species_group(project_id, species_id, new_group):
+        raise HTTPException(status_code=404, detail="Species not found in project")
+    return {"message": "updated species group"}
+
+
+@app.post("/split_species")
+def split_species(project_id: AuthorizedProjectId, species_id: int, count: int):
+    """
+    Split `count` birds off an observation into a new part with its own group,
+    for when only some of a checklist's birds were also seen on another one.
+    """
+    try:
+        part = db.split_species(project_id, species_id, count)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    if part is None:
+        raise HTTPException(status_code=404, detail="Species not found in project")
+    return {"message": "split species", "new_species_id": part.id}
+
+
+@app.post("/merge_species")
+def merge_species(project_id: AuthorizedProjectId, species_id: int):
+    """Undo a split: fold a part back into the observation it came from."""
+    try:
+        merged = db.merge_species(project_id, species_id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if merged is None:
+        raise HTTPException(status_code=404, detail="Species not found in project")
+    return {"message": "merged species", "species_id": merged.id}
+
+
+def project_summary(project_id: int) -> tuple[pl.DataFrame, list[Checklist]]:
+    checklists = list(db.get_checklists_by_project_id(project_id))
+    species = db.get_species_for_project(project_id)
+    return create_species_summary(species), checklists
 
 
 @app.post("/get_summary")
-async def get_summary(
-    project_id: Annotated[int, Depends(authorize_project_access)],
-):
+def get_summary(project_id: AuthorizedProjectId):
     """
     Get the final output summary for the project
     """
-
-    checklists = db.get_checklists_by_project_id(project_id)
-    checklist_ids = [
-        checklist.id for checklist in checklists if checklist.id is not None
-    ]
-    species = db.get_species_by_checklist_ids(checklist_ids)
-
-    summary = create_species_summary(species)
-
+    summary, _ = project_summary(project_id)
     return summary.to_dicts()
 
 
 @app.post("/get_summary_csv")
-async def get_summary_csv(
-    project_id: Annotated[int, Depends(authorize_project_access)],
-):
+def get_summary_csv(project_id: AuthorizedProjectId) -> Response:
     """
-    Get the final output summary for the project
+    Get the final output summary for the project as a CSV download
     """
-
     project = db.get_project(project_id)
+    assert project is not None  # checked by authorize_project_access
 
-    checklists = db.get_checklists_by_project_id(project_id)
-    checklist_ids = [
-        checklist.id for checklist in checklists if checklist.id is not None
-    ]
-    species = db.get_species_by_checklist_ids(checklist_ids)
-
-    summary = create_species_summary(species)
-
+    summary, checklists = project_summary(project_id)
     effort_hrs, effort_kms = create_effort_summary(checklists)
 
-    stream = io.StringIO()
-    summary.write_csv(stream)
-    stream.write(f"\nParty Hours: {effort_hrs}\nParty Kilometers: {effort_kms}\n")
+    csv = summary.write_csv()
+    csv += f"\nParty Hours: {effort_hrs:.2f}\nParty Kilometers: {effort_kms:.2f}\n"
 
-    response = StreamingResponse(iter([stream.getvalue()]), media_type="text/csv")
-    response.headers["Content-Disposition"] = (
-        f"attachment; filename=cbc_summary_{project.name}_{datetime.now().strftime("%Y-%m-%d_%H-%M")}.csv"
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", project.name).strip("_") or "project"
+    filename = f"cbc_summary_{safe_name}_{datetime.now():%Y-%m-%d_%H-%M}.csv"
+    return Response(
+        content=csv,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
-    return response
 
 
 @app.post("/upsert_checklist")
-async def upsert_checklist(
-    project_id: Annotated[int, Depends(authorize_project_access)],
-    checklist_id: str,
-):
+def upsert_checklist(project_id: AuthorizedProjectId, checklist_id: str):
     """
     "Re add" a checklist to a project.
 
@@ -274,7 +282,6 @@ async def upsert_checklist(
     If the checklist does not exist, we will get the data for it and add it to the
     database.
     """
-    _ = db.get_project(project_id)
     raise HTTPException(
         status_code=501, detail="Upsert checklist is not yet implemented"
     )

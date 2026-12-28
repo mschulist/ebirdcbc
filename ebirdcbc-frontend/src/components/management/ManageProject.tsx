@@ -1,32 +1,30 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import {
-  getCurrentProject,
-  Project,
-  setProject,
-} from '../navigation/ProjectSelector'
+import { setProject, useCurrentProject } from '../navigation/ProjectSelector'
 import { ProjectInfo } from './ProjectInfo'
-import { postServerRequest } from '@/networking/server_requests'
+import { postServerRequest, withQuery } from '@/networking/server_requests'
 import { AddTripReport } from './AddTripReport'
 import { useRouter } from 'next/navigation'
+import { Project, UpdateProjectRequest } from '@/models/auth'
 
 export function ManageProject() {
-  const [project, setProject] = useState<Project | null>(null)
+  const currentProject = useCurrentProject()
 
   const router = useRouter()
 
-  useEffect(() => {
-    const project = getCurrentProject()
-    if (project) {
-      setProject(project)
-    }
-  }, [])
+  async function handleProjectChange(update: UpdateProjectRequest) {
+    if (!currentProject) return false
+    return (await updateProject(currentProject.id, update)) !== null
+  }
 
   return (
     <div className='h-full flex justify-evenly gap-16 p-16'>
-      {project && (
-        <ProjectInfo project={project} onProjectChange={updateProject} />
+      {currentProject && (
+        <ProjectInfo
+          key={currentProject.id}
+          project={currentProject}
+          onProjectChange={handleProjectChange}
+        />
       )}
       <div className='divider divider-horizontal h-5/6'></div>
       <AddTripReport />
@@ -41,16 +39,18 @@ export function ManageProject() {
   )
 }
 
-async function updateProject(project: Project) {
-  const projectId = project.id
+async function updateProject(
+  projectId: number,
+  update: UpdateProjectRequest
+): Promise<Project | null> {
   const response = await postServerRequest(
-    `update_project?project_id=${projectId}`,
-    project
+    withQuery('update_project', { project_id: projectId }),
+    update
   )
-  if (response.status !== 200) {
-    return false
+  if (!response.ok) {
+    return null
   }
-  project.ebird_encrypted_password = ''
+  const project: Project = await response.json()
   setProject(project)
-  return true
+  return project
 }

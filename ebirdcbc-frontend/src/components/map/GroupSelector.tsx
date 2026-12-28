@@ -1,50 +1,47 @@
 'use client'
 
-import { useState } from 'react'
-import { Checklist, Species } from '@/models/ebird'
+import { DO_NOT_COUNT_GROUP, Species } from '@/models/ebird'
+
 type GroupSelectorProps = {
-  checklist: Checklist
+  species: Species
   maxGroups: number
-  selectedSpecies: string | undefined
   handleUpdateGroup: (species: Species, newGroup: number) => void
 }
 
 export function GroupSelector(props: GroupSelectorProps) {
-  const species = props.checklist.species.find(
-    (species) => species.species_name === props.selectedSpecies
-  )
-
-  const [selectedGroup, setSelectedGroup] = useState<number>(
-    species?.group_number || 1
-  )
+  const current = props.species.group_number
 
   const groups = Array.from({ length: props.maxGroups }, (_, i) => i + 1)
-
-  if (selectedGroup > props.maxGroups) {
-    groups.push(selectedGroup)
+  // Imported checklists start in their own group, which can be 0 or above
+  // maxGroups, so always offer the current group
+  if (current !== DO_NOT_COUNT_GROUP && !groups.includes(current)) {
+    groups.push(current)
+    groups.sort((a, b) => a - b)
   }
 
-  const handleGroupClick = (group: number) => {
-    if (species) {
-      props.handleUpdateGroup(species, group)
-      setSelectedGroup(group)
-    }
+  // daisyUI theme colors, so the buttons stay readable in light and dark mode
+  function buttonClass(group: number) {
+    const selectedColor =
+      group === DO_NOT_COUNT_GROUP ? 'btn-error' : 'btn-primary'
+    return `btn ${current === group ? selectedColor : 'btn-outline'}`
   }
 
   return (
-    <div className='flex flex-row justify-evenly w-full p-2 flex-wrap'>
+    <div className='flex flex-row justify-center gap-2 w-full p-2 flex-wrap'>
       {groups.map((group) => (
         <button
           key={group}
-          onClick={() => handleGroupClick(group)}
-          className={`btn btn-outline p-2 m-1 ${selectedGroup === group ? 'bg-blue-500 text-white' : 'bg-gray-200'}`}
+          onClick={() => props.handleUpdateGroup(props.species, group)}
+          className={buttonClass(group)}
         >
           Group {group}
         </button>
       ))}
       <button
-        onClick={() => handleGroupClick(-1)}
-        className={`btn btn-outline p-2 m-1 ${selectedGroup === -1 ? 'bg-blue-500 text-white' : 'bg-gray-200'}`}
+        onClick={() =>
+          props.handleUpdateGroup(props.species, DO_NOT_COUNT_GROUP)
+        }
+        className={buttonClass(DO_NOT_COUNT_GROUP)}
       >
         Do not count
       </button>

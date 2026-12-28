@@ -1,21 +1,24 @@
 'use client'
 
-import { postServerRequest } from '@/networking/server_requests'
-import { AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime'
+import { Project } from '@/models/auth'
+import {
+  CURRENT_PROJECT_KEY,
+  postServerRequest,
+} from '@/networking/server_requests'
 import { useRouter } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
-export const CURRENT_PROJECT_KEY = 'current_project'
+// Fired by setProject so every useCurrentProject() in this tab updates
+const PROJECT_CHANGE_EVENT = 'current-project-change'
 
 export function ProjectSelector() {
   const [projects, setProjects] = useState<Project[]>([])
-  const [currentProject, setCurrentProject] = useState<Project | null>(null)
+  const currentProject = useCurrentProject()
 
   const router = useRouter()
 
   useEffect(() => {
-    fetchProjects(router).then((projects) => setProjects(projects))
-    setCurrentProject(getCurrentProject())
+    fetchProjects(router).then(setProjects)
   }, [router])
 
   return (
@@ -25,14 +28,14 @@ export function ProjectSelector() {
       </div>
       <ul
         tabIndex={0}
-        className='dropdown-content menu bg-base-100 rounded-box z-[1] w-52 p-2 shadow'
+        className='dropdown-content menu bg-base-100 rounded-box z-1 w-52 p-2 shadow-sm'
       >
         {projects.map((project) => (
           <li key={project.id}>
             <a
               onClick={() => {
                 setProject(project)
-                setCurrentProject(getCurrentProject())
+                // Reload so every page refetches for the new project
                 window.location.reload()
               }}
             >
@@ -45,14 +48,6 @@ export function ProjectSelector() {
   )
 }
 
-export type Project = {
-  name: string
-  id: number
-  ebird_username: string
-  // a lie, it's not encrypted on the client side but we need naming to be consistent
-  ebird_encrypted_password?: string
-}
-
 export function getCurrentProject(): Project | null {
   const project = localStorage.getItem(CURRENT_PROJECT_KEY)
   return project ? JSON.parse(project) : null
@@ -60,10 +55,32 @@ export function getCurrentProject(): Project | null {
 
 export function setProject(project: Project) {
   localStorage.setItem(CURRENT_PROJECT_KEY, JSON.stringify(project))
+  window.dispatchEvent(new Event(PROJECT_CHANGE_EVENT))
 }
 
-export async function fetchProjects(router: AppRouterInstance) {
-  const response = await postServerRequest('my_projects', {})
+function subscribeToProject(onChange: () => void) {
+  window.addEventListener('storage', onChange)
+  window.addEventListener(PROJECT_CHANGE_EVENT, onChange)
+  return () => {
+    window.removeEventListener('storage', onChange)
+    window.removeEventListener(PROJECT_CHANGE_EVENT, onChange)
+  }
+}
+
+/** The selected project, kept in sync with localStorage. Null during SSR. */
+export function useCurrentProject(): Project | null {
+  const raw = useSyncExternalStore(
+    subscribeToProject,
+    () => localStorage.getItem(CURRENT_PROJECT_KEY),
+    () => null
+  )
+  return useMemo(() => (raw ? JSON.parse(raw) : null), [raw])
+}
+
+export async function fetchProjects(router: {
+  push: (href: string) => void
+}): Promise<Project[]> {
+  const response = await postServerRequest('my_projects')
   if (response.ok) {
     return response.json()
   }

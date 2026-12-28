@@ -1,200 +1,183 @@
 'use client'
 
-import { IconLayer, PathLayer, TextLayer } from '@deck.gl/layers'
-import { Checklist } from '@/models/ebird'
+import { IconLayer, Layer, PathLayer, TextLayer } from 'deck.gl'
 import distinctColors from 'distinct-colors'
-import chroma from 'chroma-js'
+import { Checklist, DO_NOT_COUNT_GROUP, Species } from '@/models/ebird'
 
+type RGBA = [number, number, number, number]
+type LngLat = [number, number]
+
+// Checklists with fewer track points than this are drawn as a single marker
+const MIN_TRACK_POINTS = 4
+
+const DO_NOT_COUNT_COLOR: RGBA = [255, 0, 0, 128]
+
+function hasTrack(check: Checklist): boolean {
+  return (check.track_points?.length ?? 0) >= MIN_TRACK_POINTS
+}
+
+// Coordinates are stored as [lat, lon]; deck.gl wants [lon, lat]
+function locationPosition(check: Checklist): LngLat {
+  return [check.location_coords[1], check.location_coords[0]]
+}
+
+function trackPath(check: Checklist): LngLat[] {
+  return (check.track_points ?? []).map(([lat, lon]) => [lon, lat])
+}
+
+function labelPosition(check: Checklist): LngLat {
+  if (!check.track_points || !hasTrack(check)) {
+    return locationPosition(check)
+  }
+  const [lat, lon] =
+    check.track_points[Math.floor(check.track_points.length / 2)]
+  return [lon, lat]
+}
+
+function clickHandler(
+  checklist: Checklist,
+  isPopupOpen: boolean,
+  openModal: () => void,
+  setSelectedChecklist: (checklist: Checklist) => void
+) {
+  return () => {
+    if (isPopupOpen) return
+    openModal()
+    setSelectedChecklist(checklist)
+  }
+}
+
+/** One colored track (or marker, if it has no track) per checklist. */
 export function getTrackLayers(
   checklists: Checklist[],
   openModal: () => void,
-  setSelectedChecklist: (checklist: Checklist) => void,
-  selectedChecklist: Checklist | null
-) {
-  const colors = distinctColors({ count: checklists.length })
+  isPopupOpen: boolean,
+  setSelectedChecklist: (checklist: Checklist) => void
+): Layer[] {
+  const colors = distinctColors({ count: Math.max(checklists.length, 1) })
 
-  const layers = checklists.map((checklist, i) => {
-    if (!checklist.track_points || checklist.track_points.length < 4) {
-      return new IconLayer({
-        id: `icon-layer-${i}`,
+  return checklists.map((checklist, i) => {
+    const color = colors[i].rgb()
+    const onClick = clickHandler(
+      checklist,
+      isPopupOpen,
+      openModal,
+      setSelectedChecklist
+    )
+
+    if (!hasTrack(checklist)) {
+      return new IconLayer<Checklist>({
+        id: `icon-${checklist.id}`,
         data: [checklist],
-        getPosition: (check: Checklist) => [
-          check.location_coords[1],
-          check.location_coords[0],
-        ],
+        getPosition: locationPosition,
         iconAtlas:
           'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png',
         iconMapping:
           'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.json',
-        getColor: colors[i].rgb(),
+        getColor: color,
         getIcon: () => 'marker',
         pickable: true,
         getSize: 60,
-        onClick: (pickingInfo) => {
-          if (selectedChecklist != null) return
-          openModal()
-          if (pickingInfo && pickingInfo.coordinate) {
-            setSelectedChecklist(checklist)
-          }
-        },
+        onClick,
       })
     }
 
-    return new PathLayer({
-      id: `line-layer-${i}`,
+    return new PathLayer<Checklist>({
+      id: `track-${checklist.id}`,
       data: [checklist],
-      getPath: (check: Checklist) => {
-        if (!check.track_points) {
-          return [check.location_coords[1], check.location_coords[0]]
-        }
-        const path: [number, number][] = check.track_points.map((point) => [
-          point[1],
-          point[0],
-        ])
-        return path
-      },
-      getColor: colors[i].rgb(),
+      getPath: trackPath,
+      getColor: color,
       getWidth: 12,
+      // Width is in meters; keep tracks visible (and clickable) when zoomed out
+      widthMinPixels: 3,
       pickable: true,
-      onClick: (pickingInfo) => {
-        if (selectedChecklist != null) return
-        openModal()
-        if (pickingInfo && pickingInfo.coordinate) {
-          setSelectedChecklist(checklist)
-        }
-      },
+      onClick,
     })
   })
-
-  return layers
 }
 
+// One count label per part; still a Checklist so tooltips and clicks work
+type PartLabel = Checklist & { part: Species; offset: [number, number] }
+
+// Horizontal spacing between the labels of a split observation's parts
+const PART_LABEL_SPACING_PX = 30
+
+/**
+ * Only the checklists containing `selectedSpecies`. Each track is colored by
+ * the group of its largest part, and each part's count is drawn in the color
+ * of its own group.
+ */
 export function getSpeciesModeTrackLayers(
   checklists: Checklist[],
   selectedSpecies: string,
   openModal: () => void,
-  selectedChecklist: Checklist | null,
+  isPopupOpen: boolean,
   setSelectedChecklist: (checklist: Checklist) => void
-) {
-  const colors = distinctColors({ count: checklists.length })
-  const colorMap = new Map<number, chroma.Color>()
-  colors.forEach((color, index) => {
-    colorMap.set(index, color.alpha(1))
-  })
-  colorMap.set(-1, chroma([255, 0, 0, 0.5]))
+): Layer[] {
+  const maxGroup = Math.max(
+    0,
+    ...checklists.flatMap((c) => c.species.map((s) => s.group_number))
+  )
+  const palette = distinctColors({ count: maxGroup + 1 })
 
-  const layers = checklists
-    .filter((checklist) =>
-      checklist.species.some((s) => s.species_name === selectedSpecies)
+  function groupColor(group: number): RGBA {
+    if (group === DO_NOT_COUNT_GROUP) return DO_NOT_COUNT_COLOR
+    const [r, g, b] = palette[group]?.rgb() ?? [0, 0, 0]
+    return [r, g, b, 255]
+  }
+
+  return checklists.flatMap((checklist) => {
+    const parts = checklist.species.filter(
+      (s) => s.species_name === selectedSpecies
     )
-    .map((checklist, i) => {
-      const speciesGroup = checklist.species.find(
-        (species) => species.species_name === selectedSpecies
-      )?.group_number
+    if (parts.length === 0) return []
 
-      const speciesCount = checklist.species.find(
-        (species) => species.species_name === selectedSpecies
-      )?.count
+    const counted = parts.filter((p) => p.group_number !== DO_NOT_COUNT_GROUP)
+    const largest = (counted.length > 0 ? counted : parts).reduce((a, b) =>
+      b.count > a.count ? b : a
+    )
+    const color = groupColor(largest.group_number)
+    const onClick = clickHandler(
+      checklist,
+      isPopupOpen,
+      openModal,
+      setSelectedChecklist
+    )
 
-      if (speciesGroup == undefined || speciesCount == undefined) {
-        throw new Error('Species group not found')
-      }
-
-      switch (true) {
-        case !checklist.track_points || checklist.track_points.length < 4:
-          return new TextLayer({
-            id: `text-layer-${i}`,
-            data: [checklist],
-            getPosition: (check: Checklist) => [
-              check.location_coords[1],
-              check.location_coords[0],
-            ],
-            outlineWidth: 2,
-            fontSettings: { sdf: true },
-            getText: () => speciesCount?.toString() || '',
-            getSize: 32,
-            getColor: () => {
-              const color = colorMap.get(speciesGroup)?.rgba() || [0, 0, 0, 1]
-              return [color[0], color[1], color[2], color[3] * 255]
-            },
-            pickable: true,
-            onClick: (pickingInfo) => {
-              if (selectedChecklist != null) return
-              openModal()
-              if (pickingInfo && pickingInfo.coordinate) {
-                setSelectedChecklist(checklist)
-              }
-            },
-          })
-
-        default:
-          const pathLayer = new PathLayer({
-            id: `line-layer-${i}`,
-            data: [checklist],
-            getPath: (check: Checklist) => {
-              if (!check.track_points) {
-                return [check.location_coords[1], check.location_coords[0]]
-              }
-              const path: [number, number][] = check.track_points.map(
-                (point) => [point[1], point[0]]
-              )
-              return path
-            },
-            getColor: () => {
-              const color = colorMap.get(speciesGroup)?.rgba() || [0, 0, 0, 1]
-              return [color[0], color[1], color[2], color[3] * 255]
-            },
-            getWidth: 12,
-            pickable: true,
-            onClick: (pickingInfo) => {
-              if (selectedChecklist != null) return
-              openModal()
-              if (pickingInfo && pickingInfo.coordinate) {
-                setSelectedChecklist(checklist)
-              }
-            },
-          })
-
-          const textLayer = new TextLayer({
-            id: `text-layer-${i}`,
-            data: [checklist],
-            pickable: true,
-            getPosition: (check: Checklist) => {
-              if (!check.track_points) {
-                return [
-                  check.location_coords[1],
-                  check.location_coords[0],
-                  0.001,
-                ]
-              }
-              const midIndex = Math.floor(check.track_points.length / 2)
-              return [
-                check.track_points[midIndex][1],
-                check.track_points[midIndex][0],
-                0.001,
-              ]
-            },
-            getText: () => speciesCount?.toString() || '',
-            getSize: 32,
-            getColor: () => {
-              const color = colorMap.get(speciesGroup)?.rgba() || [0, 0, 0, 1]
-              return [color[0], color[1], color[2], color[3] * 255]
-            },
-            outlineWidth: 2,
-            fontSettings: { sdf: true },
-            onClick: (pickingInfo) => {
-              if (selectedChecklist != null) return
-              openModal()
-              if (pickingInfo && pickingInfo.coordinate) {
-                setSelectedChecklist(checklist)
-              }
-            },
-          })
-
-          return [pathLayer, textLayer]
-      }
+    const labels: PartLabel[] = parts.map((part, i) => ({
+      ...checklist,
+      part,
+      offset: [(i - (parts.length - 1) / 2) * PART_LABEL_SPACING_PX, 0],
+    }))
+    const label = new TextLayer<PartLabel>({
+      id: `label-${checklist.id}`,
+      data: labels,
+      getPosition: labelPosition,
+      getText: (d) => d.part.count.toString(),
+      getPixelOffset: (d) => d.offset,
+      getSize: 32,
+      getColor: (d) => groupColor(d.part.group_number),
+      outlineWidth: 2,
+      fontSettings: { sdf: true },
+      pickable: true,
+      onClick,
     })
-    .flat()
 
-  return layers
+    if (!hasTrack(checklist)) {
+      return [label]
+    }
+
+    const track = new PathLayer<Checklist>({
+      id: `track-${checklist.id}`,
+      data: [checklist],
+      getPath: trackPath,
+      getColor: color,
+      getWidth: 12,
+      // Width is in meters; keep tracks visible (and clickable) when zoomed out
+      widthMinPixels: 3,
+      pickable: true,
+      onClick,
+    })
+    return [track, label]
+  })
 }

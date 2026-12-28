@@ -1,11 +1,8 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import {
-  Project,
-  setProject,
-  fetchProjects,
-} from '../navigation/ProjectSelector'
+import { setProject, fetchProjects } from '../navigation/ProjectSelector'
+import { Project } from '@/models/auth'
 import { useRouter } from 'next/navigation'
 
 export function ChooseProject() {
@@ -20,7 +17,7 @@ export function ChooseProject() {
         router.push('/create-project')
       }
     })
-  }, [router, projects])
+  }, [router])
 
   return (
     <div className='dropdown'>
@@ -29,7 +26,7 @@ export function ChooseProject() {
       </div>
       <ul
         tabIndex={0}
-        className='dropdown-content menu bg-base-100 rounded-box z-[1] w-52 p-2 shadow'
+        className='dropdown-content menu bg-base-100 rounded-box z-1 w-52 p-2 shadow-sm'
       >
         {projects.map((project) => (
           <li key={project.id}>
@@ -37,7 +34,6 @@ export function ChooseProject() {
               onClick={() => {
                 setProject(project)
                 router.push('/')
-                window.location.reload()
               }}
             >
               {project.name}

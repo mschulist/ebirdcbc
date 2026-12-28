@@ -1,128 +1,164 @@
 'use client'
 
-import Map from 'react-map-gl/maplibre'
+import { Map as MapGL, MapRef } from 'react-map-gl/maplibre'
+import { DeckGL } from '@deck.gl/react/maplibre'
+import { PickingInfo } from 'deck.gl'
+import { maplibregl } from './maplibre'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { getSpeciesModeTrackLayers, getTrackLayers } from './tracks'
-import { Checklist, ChecklistResponse, Species } from '@/models/ebird'
-import { useState, useEffect, useCallback } from 'react'
+import { Checklist, Species } from '@/models/ebird'
 import {
-  getServerRequest,
-  postServerRequest,
-} from '@/networking/server_requests'
-import DeckGL, { IconLayer, PathLayer, PickingInfo, TextLayer } from 'deck.gl'
-import { getCurrentProject } from '../navigation/ProjectSelector'
+  fetchChecklistsAndSpecies,
+  mergeSpecies,
+  splitSpecies,
+  updateGroupOfSpecies,
+} from '@/networking/checklists'
+import { getTotalForSpecies } from './parts'
 import { ChecklistPopupModal } from './ChecklistPopupModal'
 import { SpeciesModeCheckbox } from './SpeciesModeCheckbox'
 import { SpeciesPopupModal } from './SpeciesPopupModal'
 import { SpeciesSelectorWithLabel } from './SpeciesModeSelector'
 
-const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || 'get_your_own_key'
+// MapTiler key (the env var name is historical)
+const MAPTILER_KEY = process.env.NEXT_PUBLIC_MAPBOX_TOKEN || 'get_your_own_key'
+
+// Shown until the checklists load, then the map centers on them
+const INITIAL_VIEW_STATE = {
+  longitude: -122.4,
+  latitude: 37.8,
+  zoom: 11,
+}
 
 function getTooltip({ object }: PickingInfo<Checklist>) {
-  if (!object) {
-    return null
-  }
-  return (
-    object && {
-      html: `\
-        <div>${object.location_name}</div>
-    `,
-      className: 'rounded-xl',
-    }
-  )
+  // `text`, not `html`: location names are written by eBird users and must
+  // never be parsed as HTML
+  return object ? { text: object.location_name, className: 'rounded-xl' } : null
 }
 
 export function Mapbox() {
   const [checklists, setChecklists] = useState<Checklist[]>([])
   const [species, setSpecies] = useState<Species[]>([])
-  const [selectedChecklist, setSelectedChecklist] = useState<Checklist | null>(
+  // Stored by id so the open popup always shows the latest checklist data
+  const [selectedChecklistId, setSelectedChecklistId] = useState<number | null>(
     null
   )
   const [speciesMode, setSpeciesMode] = useState<boolean>(false)
   const [selectedSpecies, setSelectedSpecies] = useState<string>()
-  const [speciesModeLayers, setSpeciesModeLayers] = useState<
-    (PathLayer | IconLayer | TextLayer)[]
-  >([])
-  const [totalForCurrentSpecies, setTotalForCurrentSpecies] =
-    useState<number>(0)
+  // deck.gl draws as an overlay on this MapLibre map once it exists
+  const [map, setMap] = useState<MapRef | null>(null)
+  const hasCenteredOnChecklists = useRef(false)
+
+  const uniqueSpecies = useMemo(() => uniqueSpeciesNames(species), [species])
 
   useEffect(() => {
-    fetchChecklistsAndSpecies().then((checklistsAndSpecies) => {
-      const checklists = checklistsAndSpecies.checklists
-      const species = checklistsAndSpecies.species
-      setChecklists(checklists)
-      setSpecies(species)
-      if (species.length > 0) {
-        setSelectedSpecies(species[0].species_name)
-      }
+    fetchChecklistsAndSpecies().then((data) => {
+      setChecklists(data.checklists)
+      setSpecies(data.species)
+      setSelectedSpecies(uniqueSpeciesNames(data.species)[0])
     })
   }, [])
+
+  // Once both the map and the checklists exist, jump to the checklists (only
+  // the first time, so later updates such as group changes don't move the view)
+  useEffect(() => {
+    if (hasCenteredOnChecklists.current || !map) return
+    const center = checklistsCenter(checklists)
+    if (!center) return
+    map.jumpTo({ center })
+    hasCenteredOnChecklists.current = true
+  }, [map, checklists])
+
+  const selectedChecklist =
+    checklists.find((c) => c.id === selectedChecklistId) ?? null
+
+  const setSelectedChecklist = useCallback(
+    (checklist: Checklist | null) =>
+      setSelectedChecklistId(checklist?.id ?? null),
+    []
+  )
 
   const openModal = useCallback(() => {
     const modal = document.getElementById('modal')
-    if (modal) {
-      const m = modal as HTMLDialogElement
-      m.showModal()
+    if (modal instanceof HTMLDialogElement) {
+      modal.showModal()
     }
   }, [])
 
-  const layers = getTrackLayers(
-    checklists,
-    openModal,
-    setSelectedChecklist,
-    selectedChecklist
+  const isPopupOpen = selectedChecklistId !== null
+
+  const layers = useMemo(
+    () =>
+      speciesMode && selectedSpecies
+        ? getSpeciesModeTrackLayers(
+            checklists,
+            selectedSpecies,
+            openModal,
+            isPopupOpen,
+            setSelectedChecklist
+          )
+        : getTrackLayers(
+            checklists,
+            openModal,
+            isPopupOpen,
+            setSelectedChecklist
+          ),
+    [
+      speciesMode,
+      selectedSpecies,
+      checklists,
+      openModal,
+      isPopupOpen,
+      setSelectedChecklist,
+    ]
   )
 
-  useEffect(() => {
-    if (selectedSpecies) {
-      const layers = getSpeciesModeTrackLayers(
-        checklists,
-        selectedSpecies,
-        openModal,
-        selectedChecklist,
-        setSelectedChecklist
-      )
-      setSpeciesModeLayers(layers)
-    }
-  }, [
-    selectedSpecies,
-    openModal,
-    selectedChecklist,
-    checklists,
-    speciesMode,
-    species,
-  ])
-
-  useEffect(() => {
-    if (selectedSpecies) {
-      setTotalForCurrentSpecies(getTotalForSpecies(species, selectedSpecies))
-    }
-  }, [selectedSpecies, species])
+  const totalForCurrentSpecies = useMemo(
+    () => (selectedSpecies ? getTotalForSpecies(species, selectedSpecies) : 0),
+    [species, selectedSpecies]
+  )
 
   async function handleUpdateGroup(specie: Species, newGroup: number) {
-    const updatedSpecies = species.map((s) =>
+    const withNewGroup = (s: Species) =>
       s.id === specie.id ? { ...s, group_number: newGroup } : s
+
+    // Update the UI immediately, then save
+    setSpecies((prev) => prev.map(withNewGroup))
+    setChecklists((prev) =>
+      prev.map((c) => ({ ...c, species: c.species.map(withNewGroup) }))
     )
-    setSpecies(updatedSpecies)
 
-    const updatedChecklists = checklists.map((checklist) => {
-      const updatedChecklistSpecies = checklist.species.map((s) =>
-        s.id === specie.id ? { ...s, group_number: newGroup } : s
-      )
-      return {
-        ...checklist,
-        species: updatedChecklistSpecies,
-      }
-    })
-    setChecklists(updatedChecklists)
+    try {
+      await updateGroupOfSpecies(specie, newGroup)
+    } catch (err) {
+      console.error(err)
+      // Roll back to whatever the server has
+      await reload()
+    }
+  }
 
-    await updateGroupOfSpecies(specie, newGroup).then(() => {
-      fetchChecklistsAndSpecies().then((checklistsAndSpecies) => {
-        const checklists = checklistsAndSpecies.checklists
-        const species = checklistsAndSpecies.species
-        setChecklists(checklists)
-        setSpecies(species)
-      })
-    })
+  async function reload() {
+    const data = await fetchChecklistsAndSpecies()
+    setChecklists(data.checklists)
+    setSpecies(data.species)
+  }
+
+  // Splitting creates a row on the server, so reload rather than guess its id
+  async function handleSplit(specie: Species, count: number) {
+    try {
+      await splitSpecies(specie, count)
+    } catch (err) {
+      console.error(err)
+    }
+    await reload()
+  }
+
+  async function handleMerge(specie: Species) {
+    try {
+      await mergeSpecies(specie)
+    } catch (err) {
+      console.error(err)
+    }
+    await reload()
   }
 
   return (
@@ -136,117 +172,66 @@ export function Mapbox() {
           <SpeciesSelectorWithLabel
             selectedSpecies={selectedSpecies}
             setSelectedSpecies={setSelectedSpecies}
-            species={species}
+            uniqueSpecies={uniqueSpecies}
             totalForCurrentSpecies={totalForCurrentSpecies}
           />
         )}
       </div>
+      <MapGL
+        ref={setMap}
+        mapLib={maplibregl}
+        initialViewState={INITIAL_VIEW_STATE}
+        style={{ width: '100%', height: '100%' }}
+        mapStyle={`https://api.maptiler.com/maps/streets/style.json?key=${MAPTILER_KEY}`}
+        dragRotate={false}
+        touchPitch={false}
+        dragPan={!isPopupOpen}
+        scrollZoom={!isPopupOpen}
+        touchZoomRotate={!isPopupOpen}
+      />
       <DeckGL
-        initialViewState={{
-          longitude: -122.4,
-          latitude: 37.8,
-          zoom: 11,
-        }}
-        layers={!speciesMode ? layers : speciesModeLayers}
-        controller={{
-          dragRotate: false,
-          dragPan: selectedChecklist ? false : true,
-          scrollZoom: selectedChecklist ? false : true,
-          touchRotate: false,
-          touchZoom: selectedChecklist ? false : true,
-        }}
+        map={map}
+        layers={layers}
         pickingRadius={10}
         getTooltip={getTooltip}
-      >
-        <Map
-          initialViewState={{
-            longitude: -122.4,
-            latitude: 37.8,
-            zoom: 14,
-          }}
-          mapStyle={`https://api.maptiler.com/maps/streets/style.json?key=${MAPBOX_TOKEN}`}
-        >
-          {!speciesMode ? (
-            <ChecklistPopupModal
-              selectedChecklist={selectedChecklist}
-              setSelectedChecklist={setSelectedChecklist}
-            />
-          ) : (
-            <SpeciesPopupModal
-              selectedChecklist={selectedChecklist}
-              setSelectedChecklist={setSelectedChecklist}
-              selectedSpecies={selectedSpecies}
-              handleUpdateGroup={handleUpdateGroup}
-            />
-          )}
-        </Map>
-      </DeckGL>
+      />
+      {!speciesMode ? (
+        <ChecklistPopupModal
+          selectedChecklist={selectedChecklist}
+          setSelectedChecklist={setSelectedChecklist}
+        />
+      ) : (
+        <SpeciesPopupModal
+          selectedChecklist={selectedChecklist}
+          setSelectedChecklist={setSelectedChecklist}
+          selectedSpecies={selectedSpecies}
+          handleUpdateGroup={handleUpdateGroup}
+          handleSplit={handleSplit}
+          handleMerge={handleMerge}
+        />
+      )}
     </div>
   )
 }
 
-export async function fetchChecklistsAndSpecies() {
-  const projectId = getCurrentProject()?.id
-  const response = await getServerRequest(
-    `get_checklists_and_species?project_id=${projectId}`
-  )
-  if (response.ok) {
-    const res = await response.json()
-    const checklists_wo_species = res.checklists
-    const species = res.species
-    const checklists: Checklist[] = checklists_wo_species.map(
-      (checklist: ChecklistResponse) => {
-        const species_for_checklist = species.filter(
-          (s: Species) => s.checklist_id === checklist.id
-        )
-        return {
-          ...checklist,
-          species: species_for_checklist,
-        }
-      }
-    )
-    const checks = checklists as Checklist[]
-    const specs = species as Species[]
-    return { checklists: checks, species: specs }
-  }
-  console.error('Failed to fetch checklists and species')
-  return { checklists: [], species: [] }
+/** Center of the bounding box around all checklist locations, as [lon, lat]. */
+function checklistsCenter(checklists: Checklist[]): [number, number] | null {
+  if (checklists.length === 0) return null
+  const lats = checklists.map((c) => c.location_coords[0])
+  const lons = checklists.map((c) => c.location_coords[1])
+  return [
+    (Math.min(...lons) + Math.max(...lons)) / 2,
+    (Math.min(...lats) + Math.max(...lats)) / 2,
+  ]
 }
 
-async function updateGroupOfSpecies(species: Species, group: number) {
-  const projectId = getCurrentProject()?.id
-  if (!projectId) {
-    return
+/** Distinct species names in taxonomic order (unknown species last). */
+function uniqueSpeciesNames(species: Species[]): string[] {
+  const order = new Map<string, number>()
+  for (const s of species) {
+    order.set(s.species_name, s.taxon_order ?? Number.POSITIVE_INFINITY)
   }
-  const res = await postServerRequest(
-    `update_species_group?project_id=${projectId}&species_id=${species.id}&new_group=${group}`,
-    {}
+  return [...order.keys()].sort(
+    (a, b) => order.get(a)! - order.get(b)! || a.localeCompare(b)
   )
-  if (res.status !== 200) {
-    console.error('Failed to update group of species')
-    throw new Error('Failed to update group of species')
-  }
-}
-
-function getTotalForSpecies(species: Species[], selectedSpecies: string) {
-  const speciesEntries = species.filter(
-    (s) => s.species_name === selectedSpecies && s.group_number !== -1
-  )
-
-  const groupedSpecies = speciesEntries.reduce(
-    (groups, species) => {
-      const groupNum = species.group_number
-      if (!groups[groupNum]) {
-        groups[groupNum] = []
-      }
-      groups[groupNum].push(species)
-      return groups
-    },
-    {} as Record<number, Species[]>
-  )
-
-  return Object.values(groupedSpecies).reduce((total, speciesGroup) => {
-    const maxCount = Math.max(...speciesGroup.map((s) => s.count))
-    return total + maxCount
-  }, 0)
 }

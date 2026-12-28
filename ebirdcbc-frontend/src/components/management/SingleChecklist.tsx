@@ -1,5 +1,4 @@
 import { Checklist } from '@/models/ebird'
-import { postServerRequest } from '@/networking/server_requests'
 import Link from 'next/link'
 import { useState } from 'react'
 
@@ -10,21 +9,8 @@ type SingleChecklistProps = {
 export function SingleChecklist(props: SingleChecklistProps) {
   const [confirmRefresh, setConfirmRefresh] = useState(false)
 
-  function handleRefreshChecklist() {
-    if (!confirmRefresh) {
-      setConfirmRefresh(true)
-    } else {
-      reGetChecklist(props.checklist)
-      setConfirmRefresh(false)
-    }
-  }
-
-  function handleCancelRefresh() {
-    setConfirmRefresh(false)
-  }
-
   return (
-    <div className='flex gap-2 shadow-lg p-4 rounded-lg bg-gray-900 items-center'>
+    <div className='flex gap-2 shadow-lg p-4 rounded-lg bg-base-200 items-center'>
       <Link
         href={`https://ebird.org/checklist/${props.checklist.checklist_id}`}
         target='_blank'
@@ -42,25 +28,22 @@ export function SingleChecklist(props: SingleChecklistProps) {
       {!confirmRefresh && (
         <button
           onClick={() => setConfirmRefresh(true)}
-          className='btn hover:bg-purple-500 btn-outline'
+          className='btn btn-outline'
         >
           Refresh Checklist
         </button>
       )}
       {confirmRefresh && (
         <>
+          {/* TODO: call the backend's upsert_checklist once it's implemented */}
           <div className='tooltip' data-tip='Coming soon!'>
-            <button
-              onClick={handleRefreshChecklist}
-              className='btn btn-outline hover:bg-green-500'
-              disabled
-            >
+            <button className='btn btn-success' disabled>
               {"Yes, I'm sure"}
             </button>
           </div>
           <button
-            onClick={handleCancelRefresh}
-            className='btn hover:bg-purple-500 btn-outline bg-red-500'
+            onClick={() => setConfirmRefresh(false)}
+            className='btn btn-error'
           >
             Cancel
           </button>
@@ -68,17 +51,4 @@ export function SingleChecklist(props: SingleChecklistProps) {
       )}
     </div>
   )
-}
-
-async function reGetChecklist(checklist: Checklist) {
-  const projectId = checklist.project_id
-  const checklistId = checklist.checklist_id
-  const response = await postServerRequest(
-    `upsert_checklist?project_id=${projectId}&checklist_id=${checklistId}`,
-    {}
-  )
-  if (response.status !== 200) {
-    return false
-  }
-  return true
 }

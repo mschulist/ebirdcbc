@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
-import { Project } from '../navigation/ProjectSelector'
+import { useState } from 'react'
+import { Project, UpdateProjectRequest } from '@/models/auth'
 import { AddUser } from './AddUser'
 
 type ProjectInfoProps = {
   project: Project
-  onProjectChange: (project: Project) => Promise<boolean>
+  onProjectChange: (update: UpdateProjectRequest) => Promise<boolean>
 }
 
 export function ProjectInfo(props: ProjectInfoProps) {
@@ -12,16 +12,21 @@ export function ProjectInfo(props: ProjectInfoProps) {
   const [ebirdUsername, setEbirdUsername] = useState(
     props.project.ebird_username
   )
-  const [ebirdPassword, setEbirdPassword] = useState(
-    props.project.ebird_encrypted_password
-  )
+  // Never pre-filled: the server doesn't send the stored password back
+  const [ebirdPassword, setEbirdPassword] = useState('')
   const [success, setSuccess] = useState<boolean | null>(null)
 
-  useEffect(() => {
-    setProjectName(props.project.name)
-    setEbirdUsername(props.project.ebird_username)
-    setEbirdPassword(props.project.ebird_encrypted_password)
-  }, [props.project])
+  async function handleSave() {
+    const saved = await props.onProjectChange({
+      name: projectName,
+      ebird_username: ebirdUsername,
+      ebird_password: ebirdPassword,
+    })
+    setSuccess(saved)
+    if (saved) {
+      setEbirdPassword('')
+    }
+  }
 
   return (
     <div className='flex flex-col gap-4 w-1/3'>
@@ -48,6 +53,7 @@ export function ProjectInfo(props: ProjectInfoProps) {
         <input
           id='ebirdUsername'
           type='text'
+          autoComplete='off'
           placeholder='eBird Username'
           className='input w-full'
           value={ebirdUsername}
@@ -62,10 +68,12 @@ export function ProjectInfo(props: ProjectInfoProps) {
           eBird Password
         </label>
         <input
+          id='ebirdPassword'
           type='password'
-          placeholder='eBird Password'
+          autoComplete='new-password'
+          placeholder='Leave blank to keep the current password'
           className='input w-full'
-          value={ebirdPassword || ''}
+          value={ebirdPassword}
           onChange={(e) => setEbirdPassword(e.target.value)}
         />
       </div>
@@ -74,19 +82,7 @@ export function ProjectInfo(props: ProjectInfoProps) {
         the password on the client, so it will not appear above even if you have
         already entered it.
       </p>
-      <button
-        onClick={() =>
-          props
-            .onProjectChange({
-              ...props.project,
-              name: projectName,
-              ebird_username: ebirdUsername,
-              ebird_encrypted_password: ebirdPassword,
-            })
-            .then((success) => setSuccess(success))
-        }
-        className='btn btn-primary'
-      >
+      <button onClick={handleSave} className='btn btn-primary'>
         Save
       </button>
       {success !== null && (
@@ -97,7 +93,7 @@ export function ProjectInfo(props: ProjectInfoProps) {
         </div>
       )}
       <div className='divider divider-vertical' />
-      <AddUser />
+      <AddUser projectId={props.project.id} />
     </div>
   )
 }

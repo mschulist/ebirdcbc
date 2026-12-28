@@ -16,12 +16,12 @@ export default function RootLayout({
 }>) {
   return (
     <html lang='en'>
-      <Auth>
-        <body className='h-screen overflow-hidden'>
+      <body className='h-screen overflow-hidden'>
+        <Auth>
           <Navbar />
           {children}
-        </body>
-      </Auth>
+        </Auth>
+      </body>
     </html>
   )
 }

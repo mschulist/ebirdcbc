@@ -1,11 +1,11 @@
 'use client'
 
-import { loginRequest } from '@/networking/server_requests'
+import { loginRequest, TOKEN_KEY } from '@/networking/server_requests'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 
 export function Login() {
-  const [username, setusername] = useState('')
+  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -18,17 +18,14 @@ export function Login() {
     setError('')
 
     try {
-      const urlEncodedData = new URLSearchParams()
-      urlEncodedData.append('username', username)
-      urlEncodedData.append('password', password)
-
-      const res = await loginRequest(urlEncodedData)
+      const res = await loginRequest(
+        new URLSearchParams({ username, password })
+      )
       const data = await res.json()
 
       if (res.ok) {
-        localStorage.setItem('token', data.access_token)
+        localStorage.setItem(TOKEN_KEY, data.access_token)
         router.push('/')
-        window.location.reload()
       } else {
         setError(data.detail || 'Invalid credentials')
       }
@@ -46,21 +43,23 @@ export function Login() {
       className='flex flex-col items-center justify-center gap-3'
     >
       <input
-        type='username'
+        type='text'
         name='username'
+        autoComplete='username'
         value={username}
-        placeholder='username'
-        className='input input-bordered w-full max-w-xs text-white'
-        onChange={(e) => setusername(e.target.value)}
+        placeholder='Username'
+        className='input w-full max-w-xs'
+        onChange={(e) => setUsername(e.target.value)}
         disabled={isLoading}
         required
       />
       <input
         type='password'
         name='password'
+        autoComplete='current-password'
         value={password}
         placeholder='Password'
-        className='input input-bordered w-full max-w-xs text-white'
+        className='input w-full max-w-xs'
         onChange={(e) => setPassword(e.target.value)}
         disabled={isLoading}
         required

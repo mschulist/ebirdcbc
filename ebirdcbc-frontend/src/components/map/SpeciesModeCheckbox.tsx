@@ -5,16 +5,14 @@ type SpeciesModeCheckboxProps = {
 
 export function SpeciesModeCheckbox(props: SpeciesModeCheckboxProps) {
   return (
-    <div className='form-control'>
-      <label className='label cursor-pointer'>
-        <span className='label-text text-black'>Species Mode</span>
-        <input
-          type='checkbox'
-          className='checkbox checkbox-primary'
-          onChange={props.toggleSpeciesMode}
-          checked={props.speciesMode}
-        />
-      </label>
-    </div>
+    <label className='label cursor-pointer gap-2'>
+      <span className='text-black'>Species Mode</span>
+      <input
+        type='checkbox'
+        className='checkbox checkbox-primary'
+        onChange={props.toggleSpeciesMode}
+        checked={props.speciesMode}
+      />
+    </label>
   )
 }

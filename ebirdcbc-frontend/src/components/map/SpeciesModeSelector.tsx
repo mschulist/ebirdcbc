@@ -1,30 +1,21 @@
-import { Species } from '@/models/ebird'
 import { SpeciesSelector } from './SpeciesSelector'
 
 type SpeciesSelectorWithLabelProps = {
   selectedSpecies: string
   setSelectedSpecies: (species: string) => void
-  species: Species[]
+  // In taxonomic order
+  uniqueSpecies: string[]
   totalForCurrentSpecies: number
 }
 
 export function SpeciesSelectorWithLabel(props: SpeciesSelectorWithLabelProps) {
-  const uniqueSpecies = Array.from(
-    new Set(props.species.map((species) => species.species_name))
-  )
+  const { uniqueSpecies } = props
 
-  function handleNextSpecies() {
+  function step(offset: number) {
     const currentIndex = uniqueSpecies.indexOf(props.selectedSpecies)
-    const nextIndex = (currentIndex + 1) % uniqueSpecies.length
+    const nextIndex =
+      (currentIndex + offset + uniqueSpecies.length) % uniqueSpecies.length
     props.setSelectedSpecies(uniqueSpecies[nextIndex])
-  }
-
-  function handlePreviousSpecies() {
-    const currentIndex = uniqueSpecies.indexOf(props.selectedSpecies)
-    const nextIndex = currentIndex - 1
-    props.setSelectedSpecies(
-      uniqueSpecies[nextIndex < 0 ? uniqueSpecies.length - 1 : nextIndex]
-    )
   }
 
   return (
@@ -36,13 +27,13 @@ export function SpeciesSelectorWithLabel(props: SpeciesSelectorWithLabelProps) {
           uniqueSpecies={uniqueSpecies}
         />
         <button
-          onClick={handlePreviousSpecies}
+          onClick={() => step(-1)}
           className='btn btn-primary hover:bg-green-400'
         >
           Previous Species
         </button>
         <button
-          onClick={handleNextSpecies}
+          onClick={() => step(1)}
           className='btn btn-primary hover:bg-green-400'
         >
           Next Species

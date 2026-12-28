@@ -1,13 +1,14 @@
 'use client'
 
+import { CURRENT_PROJECT_KEY, TOKEN_KEY } from '@/networking/server_requests'
 import { useAuth } from '../auth/Auth'
 
 export function UserIcon() {
   const user = useAuth()
 
   function signOut() {
-    localStorage.removeItem('token')
-    localStorage.removeItem('current_project')
+    localStorage.removeItem(TOKEN_KEY)
+    localStorage.removeItem(CURRENT_PROJECT_KEY)
     window.location.reload()
   }
 

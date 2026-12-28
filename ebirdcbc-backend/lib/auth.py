@@ -1,60 +1,45 @@
-from typing import Any, Annotated, Optional
-import bcrypt
-import os
-from datetime import datetime, timezone, timedelta
-import jwt
-from fastapi.security import OAuth2PasswordBearer
-from fastapi import Depends, HTTPException, status
-from .models import TokenData, User
-from .db import CBCDB
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
 
-SECRET_KEY = os.getenv("SECRET_KEY") or "test"
+import bcrypt
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+
+from .config import SECRET_KEY
+from .db import CBCDB, db
+from .models import User
+
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 30000
+ACCESS_TOKEN_EXPIRE = timedelta(days=7)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
-url = os.getenv("SUPABASE_URL") or "test"
-
-db = CBCDB(url)
-
-
-def hash_password(password: str):
+def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-def verify_password(plain_password: str, hashed_password: str):
+def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(
         plain_password.encode("utf-8"), hashed_password.encode("utf-8")
     )
 
 
-def authenticate_user(db: CBCDB, username: str, password: str) -> Optional[User]:
+def authenticate_user(db: CBCDB, username: str, password: str) -> User | None:
     user = db.get_user(username)
-    if not user:
-        return None
-    if not verify_password(password, user.hashed_password):
+    if user is None or not verify_password(password, user.hashed_password):
         return None
     return user
 
 
-def create_access_token(data: dict[Any, Any], expires_delta: timedelta | None = None):
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
-    else:
-        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
-    to_encode.update({"exp": expire})
-
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+def create_access_token(username: str) -> str:
+    expire = datetime.now(UTC) + ACCESS_TOKEN_EXPIRE
+    return jwt.encode({"sub": username, "exp": expire}, SECRET_KEY, algorithm=ALGORITHM)
 
 
-async def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
-):
-    cred_except = HTTPException(
+def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]) -> User:
+    credentials_error = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid authentication credentials",
         headers={"WWW-Authenticate": "Bearer"},
@@ -62,14 +47,14 @@ async def get_current_user(
 
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str | None = payload.get("sub")
-        if username is None:
-            raise cred_except
-        token_data = TokenData(username=username)
     except jwt.InvalidTokenError:
-        raise cred_except
+        raise credentials_error from None
 
-    user = db.get_user(token_data.username)
+    username = payload.get("sub")
+    if not isinstance(username, str):
+        raise credentials_error
+
+    user = db.get_user(username)
     if user is None:
-        raise cred_except
+        raise credentials_error
     return user

@@ -1,14 +1,10 @@
 import { NextRequest } from 'next/server'
-
-const SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL || 'http://localhost:8000'
+import { proxyToBackend } from '@/networking/proxy'
 
 export async function POST(request: NextRequest) {
-  const body = await request.text()
-  return fetch(`${SERVER_URL}/token`, {
+  return proxyToBackend('token', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: body,
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: await request.text(),
   })
 }
